@@ -20,12 +20,10 @@ public static class MarkdownBoard
         if (result.Error is { } err)
             sb.Append($"> Error: {Cell(err)}\n\n");
 
-        var planning = rows.Count(r => r.Status == SpecStatus.Planning);
-        var inProgress = rows.Count(r => r.Status == SpecStatus.InProgress);
-        var complete = rows.Count(r => r.Status == SpecStatus.Complete);
-        var unknown = rows.Count(r => r.Status == SpecStatus.Unknown);
-        sb.Append($"**{rows.Length} spec{(rows.Length == 1 ? "" : "s")}** — ")
-          .Append($"{planning} planning, {inProgress} in progress, {complete} complete, {unknown} unknown\n\n");
+        var counts = StatusKeyword.Enum.Append(SpecStatus.Unknown)
+            .Select(status => $"{rows.Count(r => r.Status == status)} {StatusKeyword.ToKebab(status)}");
+        sb.Append($"**{rows.Length} spec{(rows.Length == 1 ? "" : "s")}**: ")
+          .Append(string.Join(", ", counts)).Append("\n\n");
 
         sb.Append("| Name | Status | Progress | Folder |\n");
         sb.Append("| --- | --- | --- | --- |\n");
@@ -53,13 +51,17 @@ public static class MarkdownBoard
         return $"{pct}% ({row.Done}/{row.Total})";
     }
 
-    private static string StatusLabel(SpecRow row) => row.Status switch
+    /// <summary>The kebab value, with the frontmatter note in brackets when there is one.</summary>
+    private static string StatusLabel(SpecRow row)
     {
-        SpecStatus.Planning => "Planning",
-        SpecStatus.InProgress => "In progress",
-        SpecStatus.Complete => "Complete",
-        _ => string.IsNullOrWhiteSpace(row.StatusRaw) ? "unknown" : Cell(row.StatusRaw),
-    };
+        if (row.Status == SpecStatus.Unknown)
+            return string.IsNullOrWhiteSpace(row.StatusRaw) ? "unknown" : Cell(row.StatusRaw);
+
+        var keyword = StatusKeyword.ToKebab(row.Status);
+        return row.StatusFromFrontmatter && !string.IsNullOrWhiteSpace(row.StatusRaw)
+            ? $"{keyword} ({Cell(row.StatusRaw)})"
+            : keyword;
+    }
 
     /// <summary>Escape a table cell: pipes must be backslash-escaped and newlines collapsed to spaces.</summary>
     private static string Cell(string s) =>

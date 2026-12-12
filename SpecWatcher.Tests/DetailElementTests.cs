@@ -65,6 +65,55 @@ public class DetailElementTests : IDisposable
     }
 
     [Fact]
+    public void A_Frontmatter_Status_Line_Becomes_The_Status_Element()
+    {
+        var spec = "---\nstatus: ready\nstatus_note: \"after X\"\n---\n# Spec\n\n> Spec: X\n";
+
+        var (_, plain, elements) = Build(spec, null);
+
+        var status = Assert.Single(elements, e => e.Kind == DetailElementKind.Status);
+        Assert.True(status.IsFrontmatter);
+        Assert.Equal(1, status.SourceLine);
+        Assert.Equal("status: ready", status.SourceText);
+        Assert.EndsWith("spec.md", status.SourceFile);
+        Assert.Equal("status: ready", plain[status.ContentLine]);
+    }
+
+    [Fact]
+    public void A_Leftover_Status_Line_Is_Not_An_Element_When_The_Frontmatter_Has_A_Status()
+    {
+        var spec = "---\nstatus: done\n---\n# Spec\n\n> Status: Implemented\n";
+
+        var (_, _, elements) = Build(spec, null);
+
+        var status = Assert.Single(elements, e => e.Kind == DetailElementKind.Status);
+        Assert.True(status.IsFrontmatter);
+        Assert.Equal(1, status.SourceLine);
+    }
+
+    [Fact]
+    public void A_Frontmatter_Without_A_Status_Leaves_The_Blockquote_Line_As_The_Element()
+    {
+        var spec = "---\nowner: piotr\n---\n# Spec\n\n> Status: Planning\n";
+
+        var (_, _, elements) = Build(spec, null);
+
+        var status = Assert.Single(elements, e => e.Kind == DetailElementKind.Status);
+        Assert.False(status.IsFrontmatter);
+        Assert.Equal(5, status.SourceLine);
+    }
+
+    [Fact]
+    public void A_CRLF_Frontmatter_Status_Element_Points_At_The_Right_Line()
+    {
+        var (_, _, elements) = Build("---\r\nowner: piotr\r\nstatus: testing\r\n---\r\n# Spec\r\n", null);
+
+        var status = Assert.Single(elements, e => e.Kind == DetailElementKind.Status);
+        Assert.Equal(2, status.SourceLine);
+        Assert.Equal("status: testing", status.SourceText.TrimEnd('\r'));
+    }
+
+    [Fact]
     public void No_Status_Element_When_Spec_Has_No_Status_Line()
     {
         var (_, _, elements) = Build("# Spec\n\n> Spec: X\n\n## Overview\n", null);
@@ -222,7 +271,7 @@ public class DetailElementTests : IDisposable
         Assert.Equal("# Spec Tasks\n\n## Tasks\n\n- [ ] one\n  - [x] 1.1 nested\n",
             File.ReadAllText(Path.Combine(dir, "tasks.md")));
         var row = SpecParser.Parse(dir);
-        Assert.Equal(SpecStatus.Complete, row.Status);
+        Assert.Equal(SpecStatus.Done, row.Status);
         Assert.Equal(1, row.Done);
         Assert.Equal(2, row.Total);
     }

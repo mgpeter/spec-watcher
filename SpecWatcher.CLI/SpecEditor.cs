@@ -116,6 +116,116 @@ public static partial class SpecEditor
         return Save(specPath, text + DominantNewline(text) + prefix + field, hadBom);
     }
 
+    // ---- frontmatter status ---------------------------------------------
+
+    /// <summary>The frontmatter keys spec-status.sh manages, in the order it inserts them.</summary>
+    private static readonly string[] FrontmatterOrder =
+    [
+        "status", "status_note", "status_updated", "approved", "started", "completed",
+        "held_from", "superseded_by", "depends_on",
+    ];
+
+    /// <summary>
+    /// Set the <c>status</c> of a migrated spec's frontmatter, the way <c>spec-status.sh set --force</c>
+    /// writes it: <c>status_updated</c> stamped, <c>status_note</c> cleared, and the lifecycle dates
+    /// (<c>approved</c>, <c>started</c>, <c>completed</c>, <c>held_from</c>) moved with the status.
+    /// Transitions are not checked: the person at the keyboard is the owner.
+    /// </summary>
+    /// <param name="specPath">Absolute path to spec.md.</param>
+    /// <param name="status">The new status (not <see cref="SpecStatus.Unknown"/>).</param>
+    /// <param name="expectedLine">The <c>status:</c> line as rendered, or null to skip the conflict check.</param>
+    /// <param name="today">The date to stamp.</param>
+    public static EditResult SetFrontmatterStatus(string specPath, SpecStatus status, string? expectedLine, DateOnly today)
+    {
+        if (status == SpecStatus.Unknown) throw new ArgumentOutOfRangeException(nameof(status));
+        if (Load(specPath, out var text, out var hadBom) is var load && load != EditResult.Ok)
+            return load;
+
+        var frontmatter = SpecParser.ReadFrontmatter(text);
+        var statusLine = frontmatter?.Get("status") is { Length: > 0 } ? frontmatter.LineOf("status") : -1;
+        if (frontmatter is null || statusLine < 0) return EditResult.Conflict;
+
+        var spans = LineSpans(text);
+        if (!Matches(text[spans[statusLine].Start..spans[statusLine].End], expectedLine)) return EditResult.Conflict;
+
+        var from = StatusKeyword.TryParse(frontmatter.Get("status"), out var current) ? current : SpecStatus.Unknown;
+        if (from == status) return EditResult.Ok;                     // already there; leave the bytes alone
+
+        var stamp = today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var updates = new Dictionary<string, string?>
+        {
+            ["status"] = StatusKeyword.ToKebab(status),
+            ["status_updated"] = stamp,
+            ["status_note"] = null,
+        };
+        switch (status)
+        {
+            case SpecStatus.Ready:
+                updates["approved"] = stamp;
+                break;
+            case SpecStatus.InProgress:
+                if (string.IsNullOrEmpty(frontmatter.Get("started"))) updates["started"] = stamp;
+                updates["completed"] = null;
+                break;
+            case SpecStatus.Done:
+                updates["completed"] = stamp;
+                break;
+            case SpecStatus.OnHold when from != SpecStatus.Unknown:
+                updates["held_from"] = StatusKeyword.ToKebab(from);
+                break;
+        }
+        if (from == SpecStatus.OnHold) updates["held_from"] = null;
+
+        return SaveAtomically(specPath, RewriteFrontmatter(text, spans, frontmatter.EndLine, updates), hadBom);
+    }
+
+    /// <summary>
+    /// Apply <paramref name="updates"/> to the frontmatter body (lines 1 to <paramref name="endLine"/> - 1):
+    /// a managed key is replaced in place, or removed when its value is null; a new key goes after the
+    /// nearest earlier key in <see cref="FrontmatterOrder"/>. Every other line, and its terminator, is kept.
+    /// </summary>
+    private static string RewriteFrontmatter(
+        string text, List<(int Start, int End)> spans, int endLine, Dictionary<string, string?> updates)
+    {
+        var newline = DominantNewline(text);
+        var body = new List<(string? Key, string Line)>();
+        var seen = new HashSet<string>();
+
+        for (var i = 1; i < endLine; i++)
+        {
+            var (start, end) = spans[i];
+            var line = text[start..spans[i + 1].Start];               // with its own terminator
+            var colon = text.IndexOf(':', start, end - start);
+            var key = colon > start ? text[start..colon] : null;
+
+            if (key is not null && updates.TryGetValue(key, out var value))
+            {
+                seen.Add(key);
+                if (value is not null) body.Add((key, $"{key}: {value}{text[end..spans[i + 1].Start]}"));
+            }
+            else
+            {
+                body.Add((key, line));
+            }
+        }
+
+        foreach (var key in FrontmatterOrder)
+        {
+            if (seen.Contains(key) || !updates.TryGetValue(key, out var value) || value is null) continue;
+
+            var rank = Array.IndexOf(FrontmatterOrder, key);
+            var at = 0;
+            for (var i = 0; i < body.Count; i++)
+                if (body[i].Key is { } k && Array.IndexOf(FrontmatterOrder, k) is >= 0 and var r && r < rank)
+                    at = i + 1;
+            body.Insert(at, (key, $"{key}: {value}{newline}"));
+        }
+
+        var headEnd = spans[1].Start;                                 // "---" and its terminator
+        var tailStart = spans[endLine].Start;                         // the closing "---" onwards
+        return string.Concat(text.AsSpan(0, headEnd), string.Concat(body.Select(b => b.Line)), text.AsSpan(tailStart));
+    }
+
     // ---- file shape helpers ---------------------------------------------
 
     /// <summary>
@@ -197,6 +307,30 @@ public static partial class SpecEditor
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            return EditResult.Unwritable;
+        }
+    }
+
+    /// <summary>
+    /// Write to a temporary file in the same folder, then move it over the original, as spec-status.sh
+    /// does. A read-only file is refused first, since a rename would otherwise replace it.
+    /// </summary>
+    private static EditResult SaveAtomically(string path, string text, bool hadBom)
+    {
+        var temp = Path.Combine(Path.GetDirectoryName(path) ?? ".", $".spec-watcher.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            if (File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly)) return EditResult.Unwritable;
+
+            File.WriteAllText(temp, text, new UTF8Encoding(hadBom));
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(temp, File.GetUnixFileMode(path));
+            File.Move(temp, path, overwrite: true);
+            return EditResult.Ok;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temp); } catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
             return EditResult.Unwritable;
         }
     }

@@ -27,7 +27,7 @@ public class HeadlessRunnerTests
     public void Clean_Pass_Returns_0()
     {
         var writer = new StringWriter();
-        var code = HeadlessRunner.Run(Settings(), Ok(Row("a", SpecStatus.Complete, 3, 3)), writer);
+        var code = HeadlessRunner.Run(Settings(), Ok(Row("a", SpecStatus.Done, 3, 3)), writer);
         Assert.Equal(0, code);
     }
 
@@ -60,7 +60,7 @@ public class HeadlessRunnerTests
     public void Gate_Pass_Returns_0()
     {
         var writer = new StringWriter();
-        var code = HeadlessRunner.Run(Settings(failOn: "planning"), Ok(Row("a", SpecStatus.Complete, 1, 1)), writer);
+        var code = HeadlessRunner.Run(Settings(failOn: "planning"), Ok(Row("a", SpecStatus.Done, 1, 1)), writer);
         Assert.Equal(0, code);
     }
 

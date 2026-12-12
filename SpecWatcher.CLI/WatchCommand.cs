@@ -138,6 +138,10 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
     internal int FocusIndex => _focusIndex;
     internal int DetailScroll => _detailScroll;
     internal bool PickerOpen => _pickerOpen;
+
+    internal ImmutableArray<string> PickerChoices => _pickerChoices;
+
+    internal int PickerIndex => _pickerIndex;
     internal string[] DetailPlain => _detailPlain;
     internal ImmutableArray<DetailElement> DetailElements => _detailElements;
 
@@ -602,7 +606,10 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
     private const string PickerTitle = " Status ";
     private const int PickerLeft = 2;
 
-    /// <summary>The known statuses, plus the spec's current value when it is none of them.</summary>
+    /// <summary>
+    /// The choices for a legacy <c>&gt; Status:</c> line: the three statuses spec-watcher has always
+    /// offered, plus the spec's current value when it reads as none of them.
+    /// </summary>
     internal static ImmutableArray<string> StatusChoices(string currentRaw)
     {
         var choices = ImmutableArray.CreateBuilder<string>();
@@ -611,11 +618,16 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
         choices.Add("Complete");
 
         var current = (currentRaw ?? string.Empty).Trim();
-        if (current.Length > 0 && SpecParser.NormaliseStatus(current) == SpecStatus.Unknown)
+        var status = SpecParser.NormaliseStatus(current);
+        if (current.Length > 0 && !choices.Any(c => SpecParser.NormaliseStatus(c) == status && status != SpecStatus.Unknown))
             choices.Add(current);
 
         return choices.ToImmutable();
     }
+
+    /// <summary>The choices for a frontmatter status: the seven values, exactly as they are written.</summary>
+    internal static readonly ImmutableArray<string> FrontmatterStatusChoices =
+        [.. StatusKeyword.Enum.Select(StatusKeyword.ToKebab)];
 
     /// <summary>The choice to open on: whichever one the spec already says.</summary>
     internal static int InitialChoiceIndex(ImmutableArray<string> choices, string currentRaw)
@@ -692,9 +704,18 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
         if (!_editingEnabled) return;
         if (FocusedElement is not { Kind: DetailElementKind.Status } element) return;
 
-        var current = SpecParser.BlockquoteValue(element.SourceText);
-        _pickerChoices = StatusChoices(current);
-        _pickerIndex = InitialChoiceIndex(_pickerChoices, current);
+        if (element.IsFrontmatter)
+        {
+            var current = SpecParser.FrontmatterLineValue(element.SourceText);
+            _pickerChoices = FrontmatterStatusChoices;
+            _pickerIndex = InitialChoiceIndex(_pickerChoices, current);
+        }
+        else
+        {
+            var current = SpecParser.BlockquoteValue(element.SourceText);
+            _pickerChoices = StatusChoices(current);
+            _pickerIndex = InitialChoiceIndex(_pickerChoices, current);
+        }
         _pickerBox = PickerBox(element.ContentLine, _pickerChoices, _detailScroll, DetailViewportHeight());
         _pickerOpen = true;
     }
@@ -706,6 +727,13 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
         if (_pickerIndex < 0 || _pickerIndex >= _pickerChoices.Length) return;
 
         var choice = _pickerChoices[_pickerIndex];
+        if (element.IsFrontmatter && StatusKeyword.TryParse(choice, out var status))
+        {
+            // The person at the keyboard is the owner: no transition rules, like spec-status.sh --force.
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            ApplyEdit(SpecEditor.SetFrontmatterStatus(element.SourceFile, status, element.SourceText, today), data, $"status → {choice}");
+            return;
+        }
         ApplyEdit(SpecEditor.SetStatus(element.SourceFile, choice, element.SourceText), data, $"status → {choice}");
     }
 
@@ -1137,19 +1165,46 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
         return $"{(int)(d.TotalDays / 7)}w ago";
     }
 
-    private static string StatusText(SpecRow row) => row.Status switch
+    /// <summary>Glyph and label for a status; Unknown shows the raw value, or "unknown".</summary>
+    internal static string StatusText(SpecRow row) => row.Status switch
     {
-        SpecStatus.Planning => "◐ Planning",
-        SpecStatus.InProgress => "● In progress",
-        SpecStatus.Complete => "✔ Complete",
-        _ => string.IsNullOrWhiteSpace(row.StatusRaw) ? "· unknown" : "? " + row.StatusRaw,
+        SpecStatus.Unknown => string.IsNullOrWhiteSpace(row.StatusRaw) ? "· unknown" : "? " + row.StatusRaw,
+        var status => $"{StatusGlyph(status)} {StatusLabel(status)}",
+    };
+
+    private static string StatusGlyph(SpecStatus status) => status switch
+    {
+        SpecStatus.Planning => "◐",
+        SpecStatus.Ready => "◇",
+        SpecStatus.InProgress => "●",
+        SpecStatus.Testing => "◑",
+        SpecStatus.Done => "✔",
+        SpecStatus.OnHold => "◌",
+        SpecStatus.Superseded => "✕",
+        _ => "·",
+    };
+
+    private static string StatusLabel(SpecStatus status) => status switch
+    {
+        SpecStatus.Planning => "Planning",
+        SpecStatus.Ready => "Ready",
+        SpecStatus.InProgress => "In progress",
+        SpecStatus.Testing => "Testing",
+        SpecStatus.Done => "Done",
+        SpecStatus.OnHold => "On hold",
+        SpecStatus.Superseded => "Superseded",
+        _ => "unknown",
     };
 
     private static string StatusColor(SpecStatus status) => status switch
     {
         SpecStatus.Planning => $"[{Palette.Planning}]",
+        SpecStatus.Ready => $"[{Palette.Accent}]",
         SpecStatus.InProgress => $"[{Palette.Progress}]",
-        SpecStatus.Complete => $"[{Palette.Complete}]",
+        SpecStatus.Testing => $"[{Palette.Highlight}]",
+        SpecStatus.Done => $"[{Palette.Complete}]",
+        SpecStatus.OnHold => $"[{Palette.Muted}]",
+        SpecStatus.Superseded => $"[{Palette.Faint}]",
         _ => $"[{Palette.Muted}]",
     };
 
@@ -1285,12 +1340,9 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
         }
         else
         {
-            var planning = r.Rows.Count(x => x.Status == SpecStatus.Planning);
-            var progress = r.Rows.Count(x => x.Status == SpecStatus.InProgress);
-            var complete = r.Rows.Count(x => x.Status == SpecStatus.Complete);
             left =
                 $"[bold]{r.Rows.Length}[/] specs   " +
-                $"[{Palette.Planning}]◐ {planning}[/]   [{Palette.Progress}]● {progress}[/]   [{Palette.Complete}]✔ {complete}[/]   " +
+                StatusCounts(r.Rows) +
                 (flagged > 0 ? $"[{Palette.Warn}]⚠ {flagged}[/]   " : "") +
                 $"[{Palette.Muted}]{_selectedIndex + 1}/{r.Rows.Length}[/]";
         }
@@ -1347,15 +1399,24 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
 
     // ---- shared cell helpers --------------------------------------------
 
-    private static string StatusBadge(SpecRow row) => row.Status switch
+    private static string StatusBadge(SpecRow row) =>
+        StatusColor(row.Status) + Markup.Escape(StatusText(row)) + "[/]";
+
+    /// <summary>
+    /// The list footer's per-status counts, as styled markup: the five lifecycle statuses always, and
+    /// on-hold and superseded only when a spec has them.
+    /// </summary>
+    internal static string StatusCounts(ImmutableArray<SpecRow> rows)
     {
-        SpecStatus.Planning => $"[{Palette.Planning}]◐ Planning[/]",
-        SpecStatus.InProgress => $"[{Palette.Progress}]● In progress[/]",
-        SpecStatus.Complete => $"[{Palette.Complete}]✔ Complete[/]",
-        _ => string.IsNullOrWhiteSpace(row.StatusRaw)
-            ? $"[{Palette.Muted}]· unknown[/]"
-            : $"[{Palette.Muted}]? {Markup.Escape(row.StatusRaw)}[/]",
-    };
+        var sb = new System.Text.StringBuilder();
+        foreach (var status in StatusKeyword.Enum)
+        {
+            var count = rows.Count(x => x.Status == status);
+            if (count == 0 && status is SpecStatus.OnHold or SpecStatus.Superseded) continue;
+            sb.Append($"{StatusColor(status)}{StatusGlyph(status)} {count}[/]   ");
+        }
+        return sb.ToString();
+    }
 
     private static string ProgressCell(SpecRow row)
     {
@@ -1397,11 +1458,19 @@ public sealed partial class WatchCommand : AsyncCommand<WatchSettings>
         {
             var specPath = Path.Combine(row.FullPath, "spec.md");
             var lines = SplitLines(spec);
-            var haveStatus = false;
+
+            // A migrated spec's status is its frontmatter `status:` line; any leftover blockquote
+            // line is then just text. Otherwise the first `> Status:` line is the element.
+            var frontmatter = SpecParser.ReadFrontmatter(spec);
+            var frontmatterStatusLine = frontmatter?.Get("status") is { Length: > 0 } ? frontmatter.LineOf("status") : -1;
+            var haveStatus = frontmatterStatusLine >= 0;
             for (var i = 0; i < lines.Length; i++)
             {
                 var contentLine = styled.Count;
                 AddMd(lines[i]);
+
+                if (i == frontmatterStatusLine)
+                    elements.Add(new DetailElement(DetailElementKind.Status, contentLine, specPath, i, lines[i], IsFrontmatter: true));
 
                 if (haveStatus) continue;
                 if (SpecParser.BlockquoteKey(lines[i]) is not { } key) continue;

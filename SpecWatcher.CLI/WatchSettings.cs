@@ -58,7 +58,7 @@ public sealed class WatchSettings : CommandSettings
     public string Format { get; init; } = "table";
 
     [CommandOption("--fail-on <STATUSES>")]
-    [Description("Comma list of status keywords; any matching spec fails the gate (exit 2).")]
+    [Description("Comma list of statuses (planning, ready, in-progress, testing, done, on-hold, superseded, unknown); any matching spec fails the gate (exit 2).")]
     public string? FailOn { get; init; }
 
     [CommandOption("--min-progress <N>")]
@@ -131,19 +131,19 @@ public sealed class WatchSettings : CommandSettings
         };
 
     /// <summary>
-    /// Map a single <c>--fail-on</c> token to a <see cref="SpecStatus"/> (case-insensitive,
-    /// hyphen/underscore/space tolerant), reusing <see cref="SpecParser.NormaliseStatus"/>'s vocabulary.
+    /// Map a single <c>--fail-on</c> token to a <see cref="SpecStatus"/>: one of the seven values or
+    /// <c>unknown</c>, case-insensitive and hyphen/underscore/space tolerant. <c>complete</c> stays an
+    /// alias for <c>done</c> and <c>wip</c> for <c>in-progress</c>, so existing CI gates keep working.
     /// </summary>
     internal static bool TryMapStatus(string token, out SpecStatus status)
     {
         var t = token.Trim().ToLowerInvariant().Replace('_', '-').Replace(' ', '-');
         switch (t)
         {
-            case "planning": status = SpecStatus.Planning; return true;
-            case "in-progress" or "wip": status = SpecStatus.InProgress; return true;
-            case "complete" or "done": status = SpecStatus.Complete; return true;
+            case "wip": status = SpecStatus.InProgress; return true;
+            case "complete": status = SpecStatus.Done; return true;
             case "unknown": status = SpecStatus.Unknown; return true;
-            default: status = SpecStatus.Unknown; return false;
+            default: return StatusKeyword.TryParse(t, out status);
         }
     }
 

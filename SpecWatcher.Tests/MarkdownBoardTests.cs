@@ -37,6 +37,56 @@ public class MarkdownBoardTests
         Assert.Contains("1 spec", md);      // summary line references the count
     }
 
+    [Theory]
+    [InlineData(SpecStatus.Planning, "planning")]
+    [InlineData(SpecStatus.Ready, "ready")]
+    [InlineData(SpecStatus.InProgress, "in-progress")]
+    [InlineData(SpecStatus.Testing, "testing")]
+    [InlineData(SpecStatus.Done, "done")]
+    [InlineData(SpecStatus.OnHold, "on-hold")]
+    [InlineData(SpecStatus.Superseded, "superseded")]
+    public void Status_Cell_Is_The_Kebab_Value(SpecStatus status, string expected)
+    {
+        var md = MarkdownBoard.Render(Settings(), Result(Row("f", status, 0, 1, name: "S")), null);
+        Assert.Contains($"| S | {expected} |", md);
+    }
+
+    [Fact]
+    public void Status_Cell_Adds_The_Frontmatter_Note_In_Brackets()
+    {
+        var row = Row("f", SpecStatus.OnHold, 0, 1, name: "S") with
+        {
+            StatusRaw = "waiting on the | shipyard spec",
+            StatusFromFrontmatter = true,
+        };
+
+        var md = MarkdownBoard.Render(Settings(), Result(row), null);
+
+        Assert.Contains("| S | on-hold (waiting on the \\| shipyard spec) |", md);
+    }
+
+    [Fact]
+    public void Status_Cell_Shows_A_Legacy_Unknown_Value_As_Written()
+    {
+        var row = Row("f", SpecStatus.Unknown, 0, 1, name: "S") with { StatusRaw = "Blocked" };
+
+        Assert.Contains("| S | Blocked |", MarkdownBoard.Render(Settings(), Result(row), null));
+    }
+
+    [Fact]
+    public void Summary_Line_Counts_Every_Status()
+    {
+        var md = MarkdownBoard.Render(Settings(), Result(
+            Row("a", SpecStatus.Done, 1, 1),
+            Row("b", SpecStatus.Done, 1, 1),
+            Row("c", SpecStatus.Testing, 1, 1),
+            Row("d", SpecStatus.Unknown, 0, 0, hasTasks: false)), null);
+
+        Assert.Contains(
+            "**4 specs**: 0 planning, 0 ready, 0 in-progress, 1 testing, 2 done, 0 on-hold, 0 superseded, 1 unknown",
+            md);
+    }
+
     [Fact]
     public void Escapes_Pipe_In_Cells()
     {

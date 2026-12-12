@@ -423,7 +423,7 @@ public class SpecEditorTests : IDisposable
         Assert.Equal(EditResult.Ok, SpecEditor.SetStatus(spec, "Complete", "> Status: Planning"));
 
         var row = SpecParser.Parse(dir);
-        Assert.Equal(SpecStatus.Complete, row.Status);
+        Assert.Equal(SpecStatus.Done, row.Status);
         Assert.Equal(1, row.Done);
         Assert.Equal(2, row.Total);
     }

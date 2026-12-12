@@ -25,6 +25,12 @@ public class BoardJsonTests
 
     private static JsonElement Root(string json) => JsonDocument.Parse(json).RootElement;
 
+    private static string AssemblyVersion() =>
+        typeof(BoardJson).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .Single().InformationalVersion.Split('+')[0];
+
     [Fact]
     public void Emits_Stable_Top_Level_Fields()
     {
@@ -32,8 +38,8 @@ public class BoardJsonTests
         var root = Root(json);
 
         Assert.Equal("spec-watcher", root.GetProperty("tool").GetString());
-        Assert.Equal(1, root.GetProperty("schemaVersion").GetInt32());
-        Assert.Equal("1.0.0", root.GetProperty("version").GetString());
+        Assert.Equal(2, root.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal(AssemblyVersion(), root.GetProperty("version").GetString());
         Assert.Equal("2026-07-20T14:03:05Z", root.GetProperty("generatedAt").GetString());
         Assert.True(root.TryGetProperty("specsDir", out _));
         Assert.Equal(0, root.GetProperty("specCount").GetInt32());
@@ -79,13 +85,40 @@ public class BoardJsonTests
 
     [Theory]
     [InlineData(SpecStatus.Planning, "planning")]
+    [InlineData(SpecStatus.Ready, "ready")]
     [InlineData(SpecStatus.InProgress, "in-progress")]
-    [InlineData(SpecStatus.Complete, "complete")]
+    [InlineData(SpecStatus.Testing, "testing")]
+    [InlineData(SpecStatus.Done, "done")]
+    [InlineData(SpecStatus.OnHold, "on-hold")]
+    [InlineData(SpecStatus.Superseded, "superseded")]
     [InlineData(SpecStatus.Unknown, "unknown")]
     public void Status_Serializes_As_Kebab(SpecStatus status, string expected)
     {
         var json = BoardJson.Serialize(Settings(), Result(Row("f", status, "raw", 0, 1)), null);
         Assert.Equal(expected, Root(json).GetProperty("specs")[0].GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void StatusRaw_Carries_The_Note_For_A_Frontmatter_Spec()
+    {
+        var row = Row("f", SpecStatus.OnHold, "waiting on the shipyard spec", 0, 1) with { StatusFromFrontmatter = true };
+        var spec = Root(BoardJson.Serialize(Settings(), Result(row), null)).GetProperty("specs")[0];
+
+        Assert.Equal("on-hold", spec.GetProperty("status").GetString());
+        Assert.Equal("waiting on the shipyard spec", spec.GetProperty("statusRaw").GetString());
+    }
+
+    [Fact]
+    public void Gate_FailOn_Echoes_Kebab_Values()
+    {
+        var settings = Settings(failOn: "complete,on hold,Testing");
+        var result = Result(Row("a", SpecStatus.Done, "", 1, 1));
+
+        var json = BoardJson.Serialize(settings, result, GateEvaluator.Evaluate(result, settings));
+        var gate = Root(json).GetProperty("gate");
+
+        Assert.Equal(new[] { "done", "on-hold", "testing" }, gate.GetProperty("failOn").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("done", gate.GetProperty("violations")[0].GetProperty("detail").GetString());
     }
 
     [Fact]
@@ -110,17 +143,30 @@ public class BoardJsonTests
         var result = Result(
             Row("a", SpecStatus.Planning, "Planning", 0, 1),
             Row("b", SpecStatus.Planning, "Planning", 0, 1),
-            Row("c", SpecStatus.Complete, "Complete", 1, 1),
-            Row("d", SpecStatus.Unknown, "", 0, 0, hasTasks: false));
+            Row("c", SpecStatus.Done, "", 1, 1),
+            Row("d", SpecStatus.Unknown, "", 0, 0, hasTasks: false),
+            Row("e", SpecStatus.Ready, "", 0, 1),
+            Row("f", SpecStatus.Testing, "", 1, 1),
+            Row("g", SpecStatus.OnHold, "waiting on the shipyard spec", 0, 1),
+            Row("h", SpecStatus.Superseded, "", 0, 1),
+            Row("i", SpecStatus.Done, "", 1, 1));
 
         var json = BoardJson.Serialize(Settings(), result, null);
         var summary = Root(json).GetProperty("summary");
 
+        Assert.Equal(
+            new[] { "planning", "ready", "inProgress", "testing", "done", "onHold", "superseded", "unknown" },
+            summary.EnumerateObject().Select(p => p.Name));
         Assert.Equal(2, summary.GetProperty("planning").GetInt32());
+        Assert.Equal(1, summary.GetProperty("ready").GetInt32());
         Assert.Equal(0, summary.GetProperty("inProgress").GetInt32());
-        Assert.Equal(1, summary.GetProperty("complete").GetInt32());
+        Assert.Equal(1, summary.GetProperty("testing").GetInt32());
+        Assert.Equal(2, summary.GetProperty("done").GetInt32());
+        Assert.Equal(1, summary.GetProperty("onHold").GetInt32());
+        Assert.Equal(1, summary.GetProperty("superseded").GetInt32());
         Assert.Equal(1, summary.GetProperty("unknown").GetInt32());
-        Assert.Equal(4, Root(json).GetProperty("specCount").GetInt32());
+        Assert.False(summary.TryGetProperty("complete", out _));
+        Assert.Equal(9, Root(json).GetProperty("specCount").GetInt32());
     }
 
     [Fact]

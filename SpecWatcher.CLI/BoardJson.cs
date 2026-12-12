@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Reflection;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -15,10 +16,17 @@ namespace SpecWatcher;
 public static class BoardJson
 {
     private const string ToolName = "spec-watcher";
-    private const int Schema = 1;
 
-    /// <summary>The app version stamped into the JSON (matches <c>Program.cs</c>'s application version).</summary>
-    public const string ToolVersion = "1.0.0";
+    /// <summary>
+    /// Bumped when a field or value changes meaning. 2: the seven-value status enum (<c>complete</c>
+    /// became <c>done</c>) and the matching <c>summary</c> fields.
+    /// </summary>
+    private const int Schema = 2;
+
+    /// <summary>The app version stamped into the JSON (the same value <c>Program.cs</c> reports).</summary>
+    public static readonly string ToolVersion =
+        typeof(BoardJson).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion.Split('+')[0] ?? "0.0.0";
 
     /// <summary>Shared serializer options: camelCase, indented, relaxed escaping, kebab statuses.</summary>
     internal static readonly JsonSerializerOptions Options = new()
@@ -41,11 +49,16 @@ public static class BoardJson
     {
         var rows = result.Rows.IsDefaultOrEmpty ? ImmutableArray<SpecRow>.Empty : result.Rows;
 
+        int Count(SpecStatus status) => rows.Count(r => r.Status == status);
         var summary = new SummaryDto(
-            rows.Count(r => r.Status == SpecStatus.Planning),
-            rows.Count(r => r.Status == SpecStatus.InProgress),
-            rows.Count(r => r.Status == SpecStatus.Complete),
-            rows.Count(r => r.Status == SpecStatus.Unknown));
+            Count(SpecStatus.Planning),
+            Count(SpecStatus.Ready),
+            Count(SpecStatus.InProgress),
+            Count(SpecStatus.Testing),
+            Count(SpecStatus.Done),
+            Count(SpecStatus.OnHold),
+            Count(SpecStatus.Superseded),
+            Count(SpecStatus.Unknown));
 
         GateDto? gateDto = gate is null
             ? null
@@ -98,7 +111,8 @@ public static class BoardJson
         IReadOnlyList<SpecDto> Specs,
         string? Error);
 
-    private sealed record SummaryDto(int Planning, int InProgress, int Complete, int Unknown);
+    private sealed record SummaryDto(
+        int Planning, int Ready, int InProgress, int Testing, int Done, int OnHold, int Superseded, int Unknown);
 
     private sealed record GateDto(
         IReadOnlyList<string> FailOn,

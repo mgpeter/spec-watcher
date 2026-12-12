@@ -51,15 +51,3 @@ public static class GateEvaluator
         return new GateOutcome(violations.Count == 0, violations);
     }
 }
-
-/// <summary>The stable kebab-case keyword for a <see cref="SpecStatus"/> (shared by the gate and JSON emitters).</summary>
-internal static class StatusKeyword
-{
-    public static string ToKebab(SpecStatus status) => status switch
-    {
-        SpecStatus.Planning => "planning",
-        SpecStatus.InProgress => "in-progress",
-        SpecStatus.Complete => "complete",
-        _ => "unknown",
-    };
-}

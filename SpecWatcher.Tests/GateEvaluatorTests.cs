@@ -25,7 +25,7 @@ public class GateEvaluatorTests
     {
         var result = Result(
             Row("a", SpecStatus.Planning, 0, 3),
-            Row("b", SpecStatus.Complete, 3, 3));
+            Row("b", SpecStatus.Done, 3, 3));
 
         var outcome = GateEvaluator.Evaluate(result, new[] { SpecStatus.Planning }, null);
 
@@ -79,7 +79,7 @@ public class GateEvaluatorTests
     {
         var result = Result(
             Row("planning-low", SpecStatus.Planning, 1, 10),   // fails both status + min-progress
-            Row("done", SpecStatus.Complete, 3, 3));
+            Row("done", SpecStatus.Done, 3, 3));
 
         var outcome = GateEvaluator.Evaluate(result, new[] { SpecStatus.Planning }, 80);
 
@@ -93,8 +93,8 @@ public class GateEvaluatorTests
     public void All_Clean_Passes()
     {
         var result = Result(
-            Row("a", SpecStatus.Complete, 3, 3),
-            Row("b", SpecStatus.Complete, 5, 5));
+            Row("a", SpecStatus.Done, 3, 3),
+            Row("b", SpecStatus.Done, 5, 5));
 
         var outcome = GateEvaluator.Evaluate(result, new[] { SpecStatus.Planning, SpecStatus.InProgress }, 80);
 

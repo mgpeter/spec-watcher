@@ -34,8 +34,7 @@ public static partial class SpecParser
         var specName = FindBlockquoteField(specText, "Spec");
         var name = !string.IsNullOrWhiteSpace(specName) ? specName! : DeslugFolder(folder);
 
-        var statusRaw = FindBlockquoteField(specText, "Status") ?? string.Empty;
-        var status = NormaliseStatus(statusRaw);
+        var (status, statusRaw, fromFrontmatter) = ReadStatus(specText);
 
         var created = ParseDate(FindBlockquoteField(specText, "Created")) ?? FolderDate(folder);
 
@@ -44,16 +43,35 @@ public static partial class SpecParser
 
         var (done, total, hasTasks) = CountCheckboxes(tasksText);
 
-        // A spec with a full tasks.md and every box checked but a stale "Planning"/blank
-        // status still reads as effectively complete; surface that.
-        if (status == SpecStatus.Unknown && hasTasks && total > 0 && done == total)
-            status = SpecStatus.Complete;
+        // A legacy spec with a full tasks.md, every box checked and no recognisable status still
+        // reads as done. A frontmatter status is the source of truth, so it is never second-guessed.
+        if (!fromFrontmatter && status == SpecStatus.Unknown && hasTasks && total > 0 && done == total)
+            status = SpecStatus.Done;
 
         var lastModified = NewestWriteTimeUtc(folderPath);
 
         // Parse stays time-agnostic: it never computes Drift (no `now`/options here). Drift is filled
         // in by SpecScanner, which owns `now`. Leave Drift = None / DriftReason = null.
-        return new SpecRow(name, description, status, statusRaw.Trim(), created, done, total, hasTasks, folder, fullPath, lastModified);
+        return new SpecRow(name, description, status, statusRaw, created, done, total, hasTasks, folder, fullPath, lastModified,
+            StatusFromFrontmatter: fromFrontmatter);
+    }
+
+    /// <summary>
+    /// The frontmatter <c>status</c> first (with <c>status_note</c> as the raw text), falling back to
+    /// the legacy <c>&gt; Status:</c> line when spec.md has no frontmatter status.
+    /// </summary>
+    internal static (SpecStatus Status, string Raw, bool FromFrontmatter) ReadStatus(string? specText)
+    {
+        var frontmatter = ReadFrontmatter(specText);
+        if (frontmatter?.Get("status") is { Length: > 0 } value)
+        {
+            return StatusKeyword.TryParse(value, out var status)
+                ? (status, frontmatter.Get("status_note") ?? string.Empty, true)
+                : (SpecStatus.Unknown, value, true);
+        }
+
+        var raw = (FindBlockquoteField(specText, "Status") ?? string.Empty).Trim();
+        return (NormaliseStatus(raw), raw, false);
     }
 
     /// <summary>Newest mtime among spec.md / tasks.md / spec-lite.md; null if none is readable.</summary>
@@ -134,17 +152,89 @@ public static partial class SpecParser
         return colon > 0 ? content[(colon + 1)..].Trim() : string.Empty;
     }
 
+    /// <summary>
+    /// Map a legacy free-text status to the enum. The head (the text before the first <c>(</c> or
+    /// <c>;</c>, lowercased, spaces collapsed) goes through the same table as
+    /// <c>spec-status.sh migrate</c>; values it does not know fall back to spec-watcher's older prefix
+    /// rules, so a legacy spec reads the same as it did before the enum.
+    /// </summary>
     internal static SpecStatus NormaliseStatus(string raw)
     {
-        var s = raw.TrimStart().ToLowerInvariant();
-        if (s.Length == 0) return SpecStatus.Unknown;
-        if (s.StartsWith("complete") || s.StartsWith("done") || s.StartsWith("shipped"))
-            return SpecStatus.Complete;
-        if (s.StartsWith("in progress") || s.StartsWith("in-progress") || s.StartsWith("wip") || s.StartsWith("started"))
+        var head = LegacyHead(raw);
+        if (head.Length == 0) return SpecStatus.Unknown;
+
+        var mapped = head switch
+        {
+            "planning" or "planned" or "draft" or "proposed" => SpecStatus.Planning,
+            "ready" or "ready for implementation" or "approved" => SpecStatus.Ready,
+            "in progress" or "in-progress" or "wip" or "started" => SpecStatus.InProgress,
+            "testing" or "qa" or "verifying" or "in review" => SpecStatus.Testing,
+            "implemented" or "complete" or "completed" or "done" or "shipped" => SpecStatus.Done,
+            "on hold" or "on-hold" or "paused" or "parked" => SpecStatus.OnHold,
+            "superseded" or "replaced" or "obsolete" or "cancelled" or "dropped" => SpecStatus.Superseded,
+            _ => SpecStatus.Unknown,
+        };
+        if (mapped != SpecStatus.Unknown) return mapped;
+
+        if (head.StartsWith("complete") || head.StartsWith("done") || head.StartsWith("shipped"))
+            return SpecStatus.Done;
+        if (head.StartsWith("in progress") || head.StartsWith("in-progress") || head.StartsWith("wip") || head.StartsWith("started"))
             return SpecStatus.InProgress;
-        if (s.StartsWith("planning") || s.StartsWith("planned") || s.StartsWith("proposed") || s.StartsWith("draft"))
+        if (head.StartsWith("planning") || head.StartsWith("planned") || head.StartsWith("proposed") || head.StartsWith("draft"))
             return SpecStatus.Planning;
         return SpecStatus.Unknown;
+    }
+
+    private static string LegacyHead(string raw)
+    {
+        var cut = raw.IndexOfAny(['(', ';']);
+        var head = cut >= 0 ? raw[..cut] : raw;
+        return CollapseWhitespace(head).ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// The YAML frontmatter at the top of a spec.md, in the flat <c>key: value</c> form
+    /// spec-status.sh writes: <c>---</c> on the first line, up to the next <c>---</c>. Null when the
+    /// text has none (or it is never closed). Values are trimmed and double-quoted ones unescaped.
+    /// </summary>
+    internal static Frontmatter? ReadFrontmatter(string? text)
+    {
+        if (text is null) return null;
+        var lines = text.Split('\n');
+        if (lines.Length == 0 || lines[0].TrimEnd('\r') != "---") return null;
+
+        var entries = new List<FrontmatterEntry>();
+        for (var i = 1; i < lines.Length; i++)
+        {
+            var line = lines[i].TrimEnd('\r');
+            if (line == "---") return new Frontmatter(entries, i);
+
+            var colon = line.IndexOf(':');
+            if (colon < 1) continue;
+            entries.Add(new FrontmatterEntry(line[..colon], FrontmatterLineValue(line), i));
+        }
+        return null;
+    }
+
+    /// <summary>The value of one <c>key: value</c> frontmatter line, trimmed and unquoted.</summary>
+    internal static string FrontmatterLineValue(string line)
+    {
+        var colon = line.IndexOf(':');
+        return colon < 1 ? string.Empty : Unquote(line[(colon + 1)..].Trim(' ', '\t', '\r'));
+    }
+
+    /// <summary>Strip surrounding double quotes and undo backslash escapes, as spec-status.sh's reader does.</summary>
+    private static string Unquote(string value)
+    {
+        if (value.Length < 2 || value[0] != '"' || value[^1] != '"') return value;
+        var inner = value[1..^1];
+        var sb = new StringBuilder(inner.Length);
+        for (var i = 0; i < inner.Length; i++)
+        {
+            if (inner[i] == '\\' && i + 1 < inner.Length) i++;
+            sb.Append(inner[i]);
+        }
+        return sb.ToString();
     }
 
     /// <summary>Count "- [ ]" / "- [x]" checkboxes. Returns (done, total, foundTasksFile).</summary>
@@ -252,4 +342,22 @@ public static partial class SpecParser
 
     private static string Truncate(string s, int max) =>
         s.Length <= max ? s : s[..(max - 1)].TrimEnd() + "…";
+}
+
+/// <summary>One <c>key: value</c> line of a spec's frontmatter.</summary>
+/// <param name="Key">The key, exactly as written.</param>
+/// <param name="Value">The value, trimmed and unquoted.</param>
+/// <param name="Line">0-based line index in spec.md, counted the way <c>Split('\n')</c> counts.</param>
+internal sealed record FrontmatterEntry(string Key, string Value, int Line);
+
+/// <summary>A parsed frontmatter block.</summary>
+/// <param name="Entries">Its key lines, in file order.</param>
+/// <param name="EndLine">Line index of the closing <c>---</c>.</param>
+internal sealed record Frontmatter(IReadOnlyList<FrontmatterEntry> Entries, int EndLine)
+{
+    /// <summary>The first value for <paramref name="key"/>, or null when it is absent.</summary>
+    public string? Get(string key) => Entries.FirstOrDefault(e => e.Key == key)?.Value;
+
+    /// <summary>The line index of <paramref name="key"/>, or -1 when it is absent.</summary>
+    public int LineOf(string key) => Entries.FirstOrDefault(e => e.Key == key)?.Line ?? -1;
 }
