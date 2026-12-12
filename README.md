@@ -4,9 +4,10 @@ A full-screen terminal dashboard that watches a repository's specs folder and sh
 **name, status, and task progress** in one live, navigable table. Arrow-key/mouse navigation with a
 per-spec detail view that shows the whole spec.
 
-Built for the Agent OS spec convention: one date-prefixed folder per spec under `docs/specs`, each
-with a `spec.md` (blockquote header), `spec-lite.md` (one-paragraph summary), and usually a
-`tasks.md` (checkbox tree).
+Built for the Agent OS / ue-specs spec convention: one date-prefixed folder per spec under
+`docs/specs`, each with a `spec.md` (status in YAML frontmatter, title in a blockquote header),
+`spec-lite.md` (one-paragraph summary), and usually a `tasks.md` (checkbox tree). Specs that still
+carry a legacy `> Status:` line are read too.
 
 List columns: **Name · Status · Progress · Folder**. Press **Enter** (or click a row) to open the
 full spec + task checklist.
@@ -63,10 +64,11 @@ dotnet build -c Release
 | `-i, --interval`         | `60`                 | Auto-rescan interval in seconds (min 1).      |
 | `--drift-idle-days`      | `0`                  | Flag In-progress specs untouched this many days as idle (`0` = off). |
 | `--no-flags`             | off                  | Hide the drift/idle attention layer.          |
+| `--read-only`            | off                  | Turn off ticking tasks and editing the status in the detail view. |
 | `-t, --theme`            | `harbour`            | Colour theme: `harbour`, `paper`, `phosphor` or `ember`. See [Themes](#themes). |
 | `--once`                 | off                  | Scan once, emit the board to stdout, and exit. Never enters the TUI. |
 | `-f, --format`           | `table`              | Output format: `table`, `json`, or `md`. `json`/`md` imply `--once`. |
-| `--fail-on`              | none                 | Comma list of status keywords (`planning`, `in-progress`, `complete`, `unknown`); any matching spec fails the gate (exit `2`). |
+| `--fail-on`              | none                 | Comma list of statuses (`planning`, `ready`, `in-progress`, `testing`, `done`, `on-hold`, `superseded`, `unknown`; `complete` is an alias for `done`); any matching spec fails the gate (exit `2`). |
 | `--min-progress`         | none                 | `0`–`100`; any spec with tasks below N% complete fails the gate (exit `2`). |
 
 ## Headless & CI mode
@@ -96,7 +98,10 @@ block), and the board is still emitted first.
 
 The `--format json` output is a **stable, versioned schema** (camelCase field names, kebab-case
 `status`): it is the single source of truth a README status badge or `spec-status.json` integration
-consumes, so it will only ever change additively.
+consumes. Within a `schemaVersion` it only changes additively. Schema 2 (spec-watcher 2.0) uses the
+seven status values (`planning`, `ready`, `in-progress`, `testing`, `done`, `on-hold`, `superseded`,
+plus `unknown`) where schema 1 had `complete`, and `summary` counts each of them. For a spec with a
+frontmatter status, `statusRaw` holds its `status_note`. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Keys & mouse
 
@@ -118,6 +123,8 @@ consumes, so it will only ever change additively.
 | Input                    | Action                          |
 | ------------------------ | ------------------------------- |
 | `↑` / `↓` / `PgUp` / `PgDn` / **wheel** | Scroll the spec  |
+| `Tab` / `Shift+Tab`      | Focus the status, then each task |
+| `Space`                  | Tick or untick the focused task, or open the status picker |
 | **Drag** over text       | Select & auto-copy to clipboard |
 | `Esc` / `Backspace` / `←`| Back to the list                |
 | `T`                      | Next theme                      |
@@ -135,12 +142,49 @@ the app runs keyboard-only.
 ## How it reads a spec
 
 - **Name** — the `> Spec:` line in `spec.md` (falls back to the de-slugged folder name).
-- **Status** — the `> Status:` keyword → **Planning** / **In progress** / **Complete**. An all-checked
-  `tasks.md` is treated as Complete even if the status line is stale.
+- **Status** - the `status:` key in `spec.md`'s YAML frontmatter, as written by ue-specs'
+  `spec-status.sh`, with `status_note` shown alongside it:
+
+  ```markdown
+  ---
+  status: in-progress
+  status_note: "QA pass on the docking HUD still to run"
+  status_updated: 2026-12-11
+  ---
+  ```
+
+  | Value         | Shown as        | Meaning                                                    |
+  | ------------- | --------------- | ---------------------------------------------------------- |
+  | `planning`    | ◐ Planning      | Being drafted, or awaiting the owner's review              |
+  | `ready`       | ◇ Ready         | Approved, with tasks written                               |
+  | `in-progress` | ● In progress   | At least one task started                                  |
+  | `testing`     | ◑ Testing       | Every task ticked; QA, verification or the commit to come  |
+  | `done`        | ✔ Done          | Implemented, verified and committed                        |
+  | `on-hold`     | ◌ On hold       | Paused on purpose by the owner                             |
+  | `superseded`  | ✕ Superseded    | Replaced by another spec, or dropped                       |
+
+  Any other frontmatter value shows as `?` with the value, so it stands out. A spec without a
+  frontmatter status falls back to its legacy `> Status:` line, read with the same table as
+  `spec-status.sh migrate` (`Ready for implementation (...)` reads as Ready, `Implemented` as Done,
+  and so on); a legacy spec with no recognisable status and every box ticked reads as Done.
 - **Progress** — completed vs total `- [ ]` / `- [x]` checkboxes in `tasks.md` (shows `—` when absent).
 - **Folder** — the raw folder slug, e.g. `2026-07-19-starter-check-selection`.
 - **Detail view** — renders the full `spec.md` (Overview, User Stories, Scope, …) plus the `tasks.md`
   checklist, loaded fresh from disk when opened.
+- **Drift** - a `⚠` flag when the status and the ticks disagree: Testing or Done with a box
+  unticked, Planning or Ready with a box ticked, or In progress with every box ticked. On hold and
+  Superseded specs are never flagged.
+
+### Editing the status
+
+In the detail view, `Tab` to the status and press `Space` to open the picker. For a spec with a
+frontmatter status it offers the seven values and writes the frontmatter the way
+`spec-status.sh set --force` does: `status` and `status_updated` are set, `status_note` is
+cleared, and the lifecycle dates move with the status (`approved` on Ready, `started` on the first
+In progress, `completed` on Done, `held_from` on On hold). Other keys, their order, line endings
+and the rest of the file are left as they were. spec-watcher does not enforce the transition rules:
+the person at the keyboard is the spec's owner. A legacy spec keeps the old picker, which rewrites
+its `> Status:` line.
 
 ![spec-watcher detail view](docs/screenshots/specwatcher-spec-details.png)
 
