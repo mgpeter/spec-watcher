@@ -64,12 +64,12 @@ public class EditApplyTests
     public void PatchRow_Replaces_The_Matching_Row_Only()
     {
         var rows = ImmutableArray.Create(Row("/specs/a"), Row("/specs/b"), Row("/specs/c"));
-        var updated = Row("/specs/b", SpecStatus.Complete, 4, 4);
+        var updated = Row("/specs/b", SpecStatus.Done, 4, 4);
 
         var patched = WatchCommand.PatchRow(rows, updated);
 
         Assert.Equal(3, patched.Length);
-        Assert.Equal(SpecStatus.Complete, patched[1].Status);
+        Assert.Equal(SpecStatus.Done, patched[1].Status);
         Assert.Equal(SpecStatus.Planning, patched[0].Status);
         Assert.Equal(SpecStatus.Planning, patched[2].Status);
     }
@@ -79,7 +79,7 @@ public class EditApplyTests
     {
         var rows = ImmutableArray.Create(Row("/specs/a"));
 
-        var patched = WatchCommand.PatchRow(rows, Row("/specs/missing", SpecStatus.Complete, 4, 4));
+        var patched = WatchCommand.PatchRow(rows, Row("/specs/missing", SpecStatus.Done, 4, 4));
 
         Assert.Equal(rows, patched);
     }
@@ -96,12 +96,12 @@ public class EditApplyTests
     public void MergeReparsed_Recomputes_Drift_From_The_Fresh_Counts()
     {
         // Was drifting (Complete but 2/4); ticking the rest should clear the flag.
-        var previous = Row(status: SpecStatus.Complete, done: 2, total: 4) with
+        var previous = Row(status: SpecStatus.Done, done: 2, total: 4) with
         {
             Drift = DriftState.Overstated,
-            DriftReason = "Marked Complete, but 2/4 tasks checked",
+            DriftReason = "Marked Done, but 2/4 tasks checked",
         };
-        var fresh = Row(status: SpecStatus.Complete, done: 4, total: 4);
+        var fresh = Row(status: SpecStatus.Done, done: 4, total: 4);
 
         var merged = WatchCommand.MergeReparsed(fresh, previous, DateTimeOffset.Now, DriftOptions.Default);
 

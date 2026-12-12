@@ -2,13 +2,61 @@ using System.Collections.Immutable;
 
 namespace SpecWatcher;
 
-/// <summary>The status keyword parsed from a spec's <c>&gt; Status:</c> line.</summary>
+/// <summary>
+/// A spec's status: the seven values ue-specs writes to spec.md's frontmatter, plus
+/// <see cref="Unknown"/> for a missing or unrecognised status.
+/// </summary>
 public enum SpecStatus
 {
     Unknown,
     Planning,
+    Ready,
     InProgress,
-    Complete,
+    Testing,
+    Done,
+    OnHold,
+    Superseded,
+}
+
+/// <summary>The kebab-case keyword for each <see cref="SpecStatus"/>, as written to frontmatter and JSON.</summary>
+internal static class StatusKeyword
+{
+    /// <summary>The seven frontmatter values in lifecycle order (no <see cref="SpecStatus.Unknown"/>).</summary>
+    public static readonly SpecStatus[] Enum =
+    [
+        SpecStatus.Planning, SpecStatus.Ready, SpecStatus.InProgress, SpecStatus.Testing,
+        SpecStatus.Done, SpecStatus.OnHold, SpecStatus.Superseded,
+    ];
+
+    public static string ToKebab(SpecStatus status) => status switch
+    {
+        SpecStatus.Planning => "planning",
+        SpecStatus.Ready => "ready",
+        SpecStatus.InProgress => "in-progress",
+        SpecStatus.Testing => "testing",
+        SpecStatus.Done => "done",
+        SpecStatus.OnHold => "on-hold",
+        SpecStatus.Superseded => "superseded",
+        _ => "unknown",
+    };
+
+    /// <summary>
+    /// Map an exact frontmatter value (lowercase kebab, as spec-status.sh writes it) to a status.
+    /// Anything else is not a status, which is what <c>spec-status.sh check</c> reports too.
+    /// </summary>
+    public static bool TryParse(string? value, out SpecStatus status)
+    {
+        foreach (var candidate in Enum)
+        {
+            if (string.Equals(value, ToKebab(candidate), StringComparison.Ordinal))
+            {
+                status = candidate;
+                return true;
+            }
+        }
+        status = SpecStatus.Unknown;
+        return false;
+    }
 }
 
 /// <summary>
@@ -19,10 +67,10 @@ public enum DriftState
     /// <summary>No contradiction and (if enabled) not idle.</summary>
     None,
 
-    /// <summary>Status claims more than the boxes show (e.g. Complete but not all checked).</summary>
+    /// <summary>Status claims more than the boxes show (Testing or Done with a box unchecked).</summary>
     Overstated,
 
-    /// <summary>Boxes are ahead of the status (e.g. all checked but still Planning/InProgress).</summary>
+    /// <summary>Boxes are ahead of the status (Planning/Ready with a tick, or InProgress with every box ticked).</summary>
     Understated,
 
     /// <summary>An In-progress spec whose newest file is older than the idle threshold (opt-in).</summary>
@@ -34,8 +82,11 @@ public enum DriftState
 /// </summary>
 /// <param name="Name">Human title from <c>&gt; Spec:</c> (fallback: de-slugged folder name).</param>
 /// <param name="Description">One-line summary from spec-lite.md / Overview.</param>
-/// <param name="Status">Normalised status keyword.</param>
-/// <param name="StatusRaw">The full text after <c>Status:</c> (freeform annotations preserved).</param>
+/// <param name="Status">Normalised status.</param>
+/// <param name="StatusRaw">
+/// For a frontmatter spec, its <c>status_note</c> (or the raw value when <c>status</c> is not one of the
+/// seven). For a legacy spec, the full text after <c>&gt; Status:</c> (freeform annotations preserved).
+/// </param>
 /// <param name="Created">Creation date from <c>&gt; Created:</c> or the folder prefix, if any.</param>
 /// <param name="Done">Completed checkbox count from tasks.md.</param>
 /// <param name="Total">Total checkbox count from tasks.md (0 when no tasks.md).</param>
@@ -48,6 +99,7 @@ public enum DriftState
 /// <param name="IsCurrent">True when this spec matches the checked-out branch (or the last-touched fallback).</param>
 /// <param name="LastCommit">Most recent commit touching this spec folder, or null when git history has none.</param>
 /// <param name="RecentCommits">A small, newest-first slice of commits touching this folder (default = empty).</param>
+/// <param name="StatusFromFrontmatter">True when the status came from spec.md's YAML frontmatter (a migrated spec).</param>
 public sealed record SpecRow(
     string Name,
     string Description,
@@ -64,7 +116,8 @@ public sealed record SpecRow(
     string? DriftReason = null,
     bool IsCurrent = false,
     GitCommit? LastCommit = null,
-    ImmutableArray<GitCommit> RecentCommits = default)
+    ImmutableArray<GitCommit> RecentCommits = default,
+    bool StatusFromFrontmatter = false)
 {
     /// <summary>Task completion as a fraction 0..1, or null when there are no tasks.</summary>
     public double? Progress => Total > 0 ? (double)Done / Total : null;
@@ -91,7 +144,7 @@ public enum DetailElementKind
     /// <summary>A <c>- [ ]</c> / <c>- [x]</c> task line in tasks.md.</summary>
     Checkbox,
 
-    /// <summary>The <c>&gt; Status:</c> line in spec.md.</summary>
+    /// <summary>The <c>status:</c> frontmatter line, or for a legacy spec the <c>&gt; Status:</c> line, in spec.md.</summary>
     Status,
 }
 
@@ -105,13 +158,15 @@ public enum DetailElementKind
 /// <param name="SourceLine">0-based line index within that file, counted as <c>Split('\n')</c> counts.</param>
 /// <param name="SourceText">The raw line as read, used as the optimistic-concurrency token on write.</param>
 /// <param name="IsChecked">Current mark; meaningful for <see cref="DetailElementKind.Checkbox"/> only.</param>
+/// <param name="IsFrontmatter">For a status element: true when it is the frontmatter <c>status:</c> line.</param>
 public sealed record DetailElement(
     DetailElementKind Kind,
     int ContentLine,
     string SourceFile,
     int SourceLine,
     string SourceText,
-    bool IsChecked = false);
+    bool IsChecked = false,
+    bool IsFrontmatter = false);
 
 /// <summary>An immutable snapshot of one scan, published to the UI thread.</summary>
 /// <param name="Rows">The parsed spec rows.</param>

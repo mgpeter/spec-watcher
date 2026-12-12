@@ -160,7 +160,7 @@ public class InlineEditingEndToEndTests : IDisposable
 
         Assert.False(command.PickerOpen);
         Assert.Contains("> Status: Complete", File.ReadAllText(SpecPath));
-        Assert.Equal(SpecStatus.Complete, Assert.Single(command.Latest.Rows).Status);
+        Assert.Equal(SpecStatus.Done, Assert.Single(command.Latest.Rows).Status);
     }
 
     [Fact]

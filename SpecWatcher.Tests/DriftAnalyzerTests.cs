@@ -27,13 +27,60 @@ public class DriftAnalyzerTests
     [Fact]
     public void Complete_But_Unchecked_Is_Overstated()
     {
-        var (state, reason) = DriftAnalyzer.Analyze(Row(SpecStatus.Complete, 4, 9), Now, DriftOptions.Default);
+        var (state, reason) = DriftAnalyzer.Analyze(Row(SpecStatus.Done, 4, 9), Now, DriftOptions.Default);
         Assert.Equal(DriftState.Overstated, state);
-        Assert.Equal("Marked Complete, but 4/9 tasks checked", reason);
+        Assert.Equal("Marked Done, but 4/9 tasks checked", reason);
+    }
+
+    [Fact]
+    public void Testing_But_Unchecked_Is_Overstated()
+    {
+        var (state, reason) = DriftAnalyzer.Analyze(Row(SpecStatus.Testing, 4, 9), Now, DriftOptions.Default);
+        Assert.Equal(DriftState.Overstated, state);
+        Assert.Equal("Marked Testing, but 4/9 tasks checked", reason);
+    }
+
+    [Fact]
+    public void Ready_With_Some_Checked_Is_Understated()
+    {
+        var (state, reason) = DriftAnalyzer.Analyze(Row(SpecStatus.Ready, 1, 6), Now, DriftOptions.Default);
+        Assert.Equal(DriftState.Understated, state);
+        Assert.Equal("Marked Ready, but 1/6 tasks in progress", reason);
+    }
+
+    [Fact]
+    public void InProgress_With_Every_Box_Checked_Is_Understated()
+    {
+        var (state, reason) = DriftAnalyzer.Analyze(Row(SpecStatus.InProgress, 6, 6), Now, DriftOptions.Default);
+        Assert.Equal(DriftState.Understated, state);
+        Assert.Equal("All 6 tasks checked, still marked In progress", reason);
+    }
+
+    [Theory]
+    [InlineData(SpecStatus.OnHold, 0, 5)]
+    [InlineData(SpecStatus.OnHold, 3, 5)]
+    [InlineData(SpecStatus.OnHold, 5, 5)]
+    [InlineData(SpecStatus.Superseded, 0, 5)]
+    [InlineData(SpecStatus.Superseded, 2, 5)]
+    [InlineData(SpecStatus.Superseded, 5, 5)]
+    public void OnHold_And_Superseded_Never_Drift(SpecStatus status, int done, int total)
+    {
+        var (state, reason) = DriftAnalyzer.Analyze(Row(status, done, total), Now, DriftOptions.Default);
+        Assert.Equal(DriftState.None, state);
+        Assert.Null(reason);
+    }
+
+    [Fact]
+    public void OnHold_Is_Never_Idle()
+    {
+        var row = Row(SpecStatus.OnHold, 2, 5, modified: Now.AddDays(-100));
+        var (state, _) = DriftAnalyzer.Analyze(row, Now, new DriftOptions(7));
+        Assert.Equal(DriftState.None, state);
     }
 
     [Theory]
     [InlineData(SpecStatus.Planning)]
+    [InlineData(SpecStatus.Ready)]
     [InlineData(SpecStatus.InProgress)]
     public void AllChecked_But_NotComplete_Is_Understated(SpecStatus status)
     {
@@ -51,8 +98,12 @@ public class DriftAnalyzerTests
     }
 
     [Theory]
-    [InlineData(SpecStatus.Complete, 5, 5)]   // healthy complete
+    [InlineData(SpecStatus.Done, 5, 5)]   // healthy complete
+    [InlineData(SpecStatus.Testing, 5, 5)] // every box ticked, QA still to come
     [InlineData(SpecStatus.InProgress, 0, 5)] // in progress, nothing yet
+    [InlineData(SpecStatus.InProgress, 3, 5)]
+    [InlineData(SpecStatus.Ready, 0, 5)]
+    [InlineData(SpecStatus.Planning, 0, 5)]
     public void Healthy_Is_None(SpecStatus status, int done, int total)
     {
         var (state, reason) = DriftAnalyzer.Analyze(Row(status, done, total), Now, DriftOptions.Default);
@@ -63,14 +114,14 @@ public class DriftAnalyzerTests
     [Fact]
     public void NoTasks_Is_None()
     {
-        var (state, _) = DriftAnalyzer.Analyze(Row(SpecStatus.Complete, 0, 0, hasTasks: false), Now, DriftOptions.Default);
+        var (state, _) = DriftAnalyzer.Analyze(Row(SpecStatus.Done, 0, 0, hasTasks: false), Now, DriftOptions.Default);
         Assert.Equal(DriftState.None, state);
     }
 
     [Fact]
     public void EmptyTasks_Is_None()
     {
-        var (state, _) = DriftAnalyzer.Analyze(Row(SpecStatus.Complete, 0, 0, hasTasks: true), Now, DriftOptions.Default);
+        var (state, _) = DriftAnalyzer.Analyze(Row(SpecStatus.Done, 0, 0, hasTasks: true), Now, DriftOptions.Default);
         Assert.Equal(DriftState.None, state);
     }
 
@@ -128,7 +179,7 @@ public class DriftAnalyzerTests
     public void Contradiction_Beats_Idle()
     {
         // Complete-but-unchecked AND old: contradiction wins.
-        var row = Row(SpecStatus.Complete, 3, 9, modified: Now.AddDays(-100));
+        var row = Row(SpecStatus.Done, 3, 9, modified: Now.AddDays(-100));
         var (state, _) = DriftAnalyzer.Analyze(row, Now, new DriftOptions(7));
         Assert.Equal(DriftState.Overstated, state);
     }

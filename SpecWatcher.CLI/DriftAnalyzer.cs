@@ -21,17 +21,17 @@ public static class DriftAnalyzer
     {
         var hasReality = row.HasTasks && row.Total > 0;
 
-        // 1. Overstated — declared Complete but not every box is checked.
-        if (hasReality && row.Status == SpecStatus.Complete && row.Done < row.Total)
-            return (DriftState.Overstated, $"Marked Complete, but {row.Done}/{row.Total} tasks checked");
+        // 1. Overstated: declared Testing or Done but not every box is checked.
+        if (hasReality && row.Status is (SpecStatus.Testing or SpecStatus.Done) && row.Done < row.Total)
+            return (DriftState.Overstated, $"Marked {StatusText(row.Status)}, but {row.Done}/{row.Total} tasks checked");
 
-        // 2. Understated — the boxes are ahead of the declared status.
+        // 2. Understated: the boxes are ahead of the declared status.
         if (hasReality)
         {
-            if (row.Done == row.Total && row.Status is SpecStatus.Planning or SpecStatus.InProgress)
+            if (row.Done == row.Total && row.Status is (SpecStatus.Planning or SpecStatus.Ready or SpecStatus.InProgress))
                 return (DriftState.Understated, $"All {row.Total} tasks checked, still marked {StatusText(row.Status)}");
-            if (row.Status == SpecStatus.Planning && row.Done > 0)
-                return (DriftState.Understated, $"Marked Planning, but {row.Done}/{row.Total} tasks in progress");
+            if (row.Status is (SpecStatus.Planning or SpecStatus.Ready) && row.Done > 0)
+                return (DriftState.Understated, $"Marked {StatusText(row.Status)}, but {row.Done}/{row.Total} tasks in progress");
         }
 
         // 3. Idle — only when explicitly enabled, for an In-progress spec untouched past the threshold.
@@ -50,8 +50,12 @@ public static class DriftAnalyzer
     private static string StatusText(SpecStatus status) => status switch
     {
         SpecStatus.Planning => "Planning",
+        SpecStatus.Ready => "Ready",
         SpecStatus.InProgress => "In progress",
-        SpecStatus.Complete => "Complete",
+        SpecStatus.Testing => "Testing",
+        SpecStatus.Done => "Done",
+        SpecStatus.OnHold => "On hold",
+        SpecStatus.Superseded => "Superseded",
         _ => "Unknown",
     };
 }

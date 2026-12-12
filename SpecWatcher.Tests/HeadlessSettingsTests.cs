@@ -34,8 +34,15 @@ public class HeadlessSettingsTests
     [InlineData("in-progress", SpecStatus.InProgress)]
     [InlineData("in_progress", SpecStatus.InProgress)]
     [InlineData("wip", SpecStatus.InProgress)]
-    [InlineData("complete", SpecStatus.Complete)]
-    [InlineData("done", SpecStatus.Complete)]
+    [InlineData("complete", SpecStatus.Done)]
+    [InlineData("done", SpecStatus.Done)]
+    [InlineData("Done", SpecStatus.Done)]
+    [InlineData("ready", SpecStatus.Ready)]
+    [InlineData("testing", SpecStatus.Testing)]
+    [InlineData("on-hold", SpecStatus.OnHold)]
+    [InlineData("on_hold", SpecStatus.OnHold)]
+    [InlineData("On Hold", SpecStatus.OnHold)]
+    [InlineData("superseded", SpecStatus.Superseded)]
     [InlineData("unknown", SpecStatus.Unknown)]
     [InlineData("IN PROGRESS", SpecStatus.InProgress)]
     public void FailOnStatuses_Maps_Tokens(string token, SpecStatus expected)
@@ -156,6 +163,28 @@ public class HeadlessSettingsTests
             FailOn = "planning,in-progress,done",
         };
         Assert.True(settings.Validate().Successful);
+    }
+
+    [Fact]
+    public void Validate_Accepts_Every_Enum_Value_And_Unknown()
+    {
+        var settings = new WatchSettings
+        {
+            RepoPath = Directory.GetCurrentDirectory(),
+            FailOn = "planning,ready,in-progress,testing,done,on-hold,superseded,unknown,complete",
+        };
+        Assert.True(settings.Validate().Successful);
+        Assert.Equal(8, settings.FailOnStatuses.Count);
+    }
+
+    [Theory]
+    [InlineData("blocked")]
+    [InlineData("parked")]
+    [InlineData("implemented (2026-12-10)")]
+    public void Validate_Rejects_Values_Outside_The_Enum(string token)
+    {
+        var settings = new WatchSettings { RepoPath = Directory.GetCurrentDirectory(), FailOn = token };
+        Assert.False(settings.Validate().Successful);
     }
 
     [Fact]

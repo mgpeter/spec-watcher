@@ -39,6 +39,37 @@ public class StatusPickerTests
     }
 
     [Fact]
+    public void Keeps_A_Legacy_Value_That_Maps_To_None_Of_The_Three_Choices()
+    {
+        // "Ready for implementation" reads as Ready, which the legacy picker does not offer.
+        var choices = WatchCommand.StatusChoices("Ready for implementation");
+
+        Assert.Equal(new[] { "Planning", "In progress", "Complete", "Ready for implementation" }, choices);
+        Assert.Equal(3, WatchCommand.InitialChoiceIndex(choices, "Ready for implementation"));
+    }
+
+    [Fact]
+    public void A_Frontmatter_Spec_Is_Offered_The_Seven_Values_In_Lifecycle_Order()
+    {
+        Assert.Equal(
+            new[] { "planning", "ready", "in-progress", "testing", "done", "on-hold", "superseded" },
+            WatchCommand.FrontmatterStatusChoices);
+    }
+
+    [Theory]
+    [InlineData("planning", 0)]
+    [InlineData("ready", 1)]
+    [InlineData("in-progress", 2)]
+    [InlineData("done", 4)]
+    [InlineData("on-hold", 5)]
+    [InlineData("superseded", 6)]
+    [InlineData("Blocked", 0)]
+    public void The_Frontmatter_Picker_Opens_On_The_Current_Value(string current, int expected)
+    {
+        Assert.Equal(expected, WatchCommand.InitialChoiceIndex(WatchCommand.FrontmatterStatusChoices, current));
+    }
+
+    [Fact]
     public void Offers_Only_The_Known_Statuses_When_There_Is_No_Current_Value()
     {
         Assert.Equal(3, WatchCommand.StatusChoices("").Length);
